@@ -130,12 +130,43 @@ def run_direct_vs_catalog_drill(warehouse_dir: Optional[Path] = None) -> Dict[st
         - catalog_count_after_write: int
         - catalog_snapshot_advanced: bool
     """
-    _ = warehouse_dir
+    base_dir = Path(warehouse_dir) if warehouse_dir is not None else Path(tempfile.mkdtemp(prefix="lab19_m2_"))
+    catalog = LocalIcebergCatalog(base_dir)
+    table = catalog.create_table("logix.policy_chunks", format_version=2)
+
+    v1_rows = json.loads((RAW_DATA_DIR / "logix_corpus_v1.json").read_text(encoding="utf-8"))
+    snap_before, _ = table.append_rows(v1_rows)
+
+    # 1. Direct path access (read-only)
+    direct_reader = DirectPathTableReader(table.metadata_path)
+    direct_rows = direct_reader.read_rows()
+    direct_write_blocked = False
+    try:
+        direct_reader.write_rows([{"chunk_id": "X", "text": "fail"}])
+    except PermissionError:
+        direct_write_blocked = True
+
+    # 2. Catalog-managed atomic read/write
+    cat_table = catalog.load_table("logix.policy_chunks")
+    extra_chunk = {
+        "doc_id": "POL-EXTRA-05",
+        "doc_version": 1,
+        "team": "dispatch",
+        "depot_id": "HN-CG",
+        "region": "HN-NORTH",
+        "parser_version": "md-parser-1.0",
+        "chunker_version": "fixed-512-v1",
+        "chunk_id": "CHUNK-EXTRA-05A",
+        "text": "Quy dinh bo sung: Cap nhat trang thai giao hang ngay khi hoan tat tai buu cuc.",
+    }
+    snap_after, _ = cat_table.append_rows([extra_chunk])
+    after_rows = cat_table.read_rows()
+
     return {
-        "direct_read_count": 0,
-        "direct_write_blocked": False,
-        "catalog_count_after_write": 0,
-        "catalog_snapshot_advanced": False,
+        "direct_read_count": len(direct_rows),
+        "direct_write_blocked": direct_write_blocked,
+        "catalog_count_after_write": len(after_rows),
+        "catalog_snapshot_advanced": (snap_after > snap_before),
     }
 
 
